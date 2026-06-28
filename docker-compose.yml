@@ -1,0 +1,85 @@
+services:
+  ollama:
+    image: ollama/ollama:latest
+    container_name: ibe_ollama
+    restart: unless-stopped
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_data:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 20s
+    # GPU kullanmak için (NVIDIA Container Toolkit kurulu olmalı), aşağıdaki
+    # bloğu yorumdan çıkarın:
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: all
+    #           capabilities: [gpu]
+
+  # Ollama konteyneri ilk açıldığında varsayılan modeli otomatik çeker.
+  # İstemediğiniz modelleri OLLAMA_DEFAULT_MODEL ile değiştirin.
+  ollama-pull:
+    image: ollama/ollama:latest
+    depends_on:
+      ollama:
+        condition: service_healthy
+    entrypoint: ["sh", "-c", "ollama pull ${OLLAMA_DEFAULT_MODEL:-llama3.1} --insecure 2>/dev/null || OLLAMA_HOST=ollama:11434 ollama pull ${OLLAMA_DEFAULT_MODEL:-llama3.1}"]
+    environment:
+      - OLLAMA_HOST=ollama:11434
+
+  postgres:
+    image: postgres:16-alpine
+    container_name: ibe_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ibe_user
+      POSTGRES_PASSWORD: ibe_pass
+      POSTGRES_DB: ibe
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ibe_user -d ibe"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  app:
+    build: .
+    container_name: ibe_app
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      - ENVIRONMENT=production
+      - LOG_FORMAT=json
+      - OLLAMA_BASE_URL=http://ollama:11434
+      - OLLAMA_DEFAULT_MODEL=${OLLAMA_DEFAULT_MODEL:-llama3.1}
+      - OLLAMA_JUDGE_MODEL=${OLLAMA_JUDGE_MODEL:-llama3.1}
+      - OLLAMA_ENABLE_JUDGE=true
+      # Varsayılan: PostgreSQL. SQLite'a dönmek isterseniz bu satırı silin/yorumlayın.
+      - DATABASE_URL=postgresql+asyncpg://ibe_user:ibe_pass@postgres:5432/ibe
+      - RATE_LIMIT_PER_MINUTE=120
+    depends_on:
+      ollama:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import httpx; httpx.get('http://localhost:8000/api/v1/health', timeout=3.0)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+volumes:
+  ollama_data:
+  postgres_data:
